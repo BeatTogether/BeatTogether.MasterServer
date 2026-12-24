@@ -77,9 +77,15 @@ namespace BeatTogether.MasterServer.Api.HttpControllers
 
             if (string.IsNullOrEmpty(request.TicketId) || !_sessionService.TryGetSession(request.TicketId, out session))
             {
-                // Failed to get player session, creating new player session
+                var version = TryParseGameVersion(request.Version);
+                if (version is null)
+                {
+                    response.ErrorCode = MultiplayerPlacementErrorCode.GameVersionUnknown;
+                    return new JsonResult(response);
+                }
+
                 session = _sessionService.GetOrAddSession(SessionIdPrefix + Guid.NewGuid().ToString("N"));
-                session.PlayerClientVersion = TryParseGameVersion(request.Version);
+                session.PlayerClientVersion = version;
                 session.PlayerPlatform = request.Platform;
                 session.PlatformUserId = request.AuthUserId;
                 session.HashedUserId = UserIdHash.Generate(session.PlayerPlatform, session.PlatformUserId);
@@ -324,8 +330,10 @@ namespace BeatTogether.MasterServer.Api.HttpControllers
         }
 
 #nullable enable
-        private static Version? TryParseGameVersion(string versionText)
+        private static Version? TryParseGameVersion(string? versionText)
         {
+            if (string.IsNullOrWhiteSpace(versionText)) return null;
+
             var idxUnderscore = versionText.IndexOf('_');
 
             if (idxUnderscore >= 0)
