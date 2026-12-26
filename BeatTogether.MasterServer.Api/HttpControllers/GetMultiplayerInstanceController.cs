@@ -90,25 +90,29 @@ namespace BeatTogether.MasterServer.Api.HttpControllers
                 session.PlatformUserId = request.AuthUserId;
                 session.HashedUserId = UserIdHash.Generate(session.PlayerPlatform, session.PlatformUserId);
 
-                //Authenticate the session
-                if (!string.IsNullOrEmpty(request.SingleUseAuthToken) && !string.IsNullOrEmpty(request.UserId) &&
-                    !string.IsNullOrEmpty(request.AuthUserId))
+                // A local test session still needs both identities for player routing.
+                // No platform proof is required on a private network with verification off.
+                var verifyPlatform = _apiServerConfiguration.AuthenticateClients &&
+                    _apiServerConfiguration.AuthedClients.Contains(request.Platform);
+                var localTest = !verifyPlatform && IsLocalClient(HttpContext.Connection.RemoteIpAddress);
+                if (string.IsNullOrWhiteSpace(request.UserId) || string.IsNullOrWhiteSpace(request.AuthUserId) ||
+                    (!localTest && string.IsNullOrWhiteSpace(request.SingleUseAuthToken)))
+                {
+                    response.ErrorCode = MultiplayerPlacementErrorCode.AuthenticationFailed;
+                    return new JsonResult(response);
+                }
+                if (!localTest)
                 {
                     session.SessionToken = GetSessionTokenFromRequest(request);
-                    var authResult = await _userAuthenticator.TryAuthenticateUserWithPlatform(session);
-
-                    if (!authResult)
+                    if (!await _userAuthenticator.TryAuthenticateUserWithPlatform(session))
                     {
-                        // Hard auth failure
                         response.ErrorCode = MultiplayerPlacementErrorCode.AuthenticationFailed;
                         return new JsonResult(response);
                     }
                 }
                 else
                 {
-                    _logger.Information("Auth error: Session did not send platform auth token");
-                    response.ErrorCode = MultiplayerPlacementErrorCode.AuthenticationFailed;
-                    return new JsonResult(response);
+                    _logger.Information("Local test session (platform={Platform}, platform verification off)", request.Platform);
                 }
             }
             
@@ -315,6 +319,15 @@ namespace BeatTogether.MasterServer.Api.HttpControllers
         {
 			// Allowed chars ABCEFGHJKLMNPQRSTUVWXYZ01234579
 			return code.Replace('8', 'B').Replace('D', '0').Replace('O', '0').Replace('I', '1').Replace('6', 'G');
+        }
+
+        private static bool IsLocalClient(System.Net.IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+            if (System.Net.IPAddress.IsLoopback(address)) return true;
+            var ip = address.GetAddressBytes();
+            return ip.Length == 4 && (ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) ||
+                (ip[0] == 192 && ip[1] == 168));
         }
 
         private static byte[] GetSessionTokenFromRequest(GetMultiplayerInstanceRequest request)
